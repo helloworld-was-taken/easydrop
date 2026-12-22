@@ -1,0 +1,29 @@
+{
+  "name": "easydrop",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Browser-based, no-install file transfer between a phone and an untrusted computer, with an honest threat model.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev --workspace @easydrop/server",
+    "dev:web": "npm run dev --workspace @easydrop/web",
+    "build": "npm run build --workspace @easydrop/web && npm run build --workspace @easydrop/server",
+    "typecheck": "npm run typecheck --workspace @easydrop/shared && npm run typecheck --workspace @easydrop/server && npm run typecheck --workspace @easydrop/web",
+    "lint": "npm run typecheck",
+    "test": "npm run test --workspace @easydrop/shared && npm run test --workspace @easydrop/server && npm run test --workspace @easydrop/web",
+    "test:e2e": "playwright test",
+    "start": "npm run start --workspace @easydrop/server"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1"
+  }
+}
