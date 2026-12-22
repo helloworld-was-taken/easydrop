@@ -1,0 +1,28 @@
+node_modules/
+dist/
+build/
+coverage/
+
+# never commit real secrets
+.env
+.env.*
+!.env.example
+
+# runtime data (sessions, relay blobs)
+data/
+
+# superpowers scratch workspace
+.superpowers/
+
+*.log
+npm-debug.log*
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

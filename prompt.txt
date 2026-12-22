@@ -1,0 +1,122 @@
+PROJECT: "EasyDrop" (working codename, will be renamed later)
+
+I'm a beginner developer and cybersecurity student. I want to build a privacy-first, browser-based tool for sending files between a phone and an untrusted shared computer (for example a college lab PC) without logins, installs, cables or leftover traces.
+
+WHY THIS EXISTS
+
+- Web portals (WhatsApp Web, Drive, email) need logins and leave session traces and cached data.
+- USB cables can expose the phone to malware, and are often blocked on lab PCs.
+- Bluetooth is slow, restricted on iOS and missing on many PCs, so it is NOT the transport. Lab PCs also block software installs, so this must run in a browser with zero install.
+- Similar tools exist (PairDrop/Snapdrop, LocalSend, Send Anywhere, Magic Wormhole). My niche is: privacy hygiene for untrusted public computers, metadata scrubbing, and an honest threat model.
+
+ARCHITECTURE
+
+- Progressive Web App using WebRTC data channels. Files travel directly device to device. A small Node.js WebSocket signaling server only introduces the two peers and never sees file data, passwords or keys.
+- QR code pairing: the PC page shows a QR and a short session code; the phone scans it and joins.
+- STUN for address discovery, plus a coturn TURN server as a fallback for strict networks (campus Wi-Fi often isolates clients or blocks direct connections). End-to-end encryption must still protect data through TURN.
+- Later, an optional encrypted relay with TTL deletion for download limits.
+- Must work across different networks. Same Wi-Fi is not required.
+
+DATABASE & FILESYSTEM DESIGN (KEEP IT SIMPLE)
+
+- Design a very simplistic, clean, and well-organized database and filesystem structure. Avoid unnecessary complexity, overengineering, and excessive numbers of tables, folders, or files.
+- Use the minimum number of database tables and relationships needed to support the project's features.
+- Keep the database schema easy for a beginner to understand, maintain, debug, and extend as the project grows.
+- Clearly separate temporary session data, signaling data, relay metadata, and other persistent application data.
+- Never store file contents, encryption keys, passwords, password-derived keys, or sensitive user data in the database.
+- Store only the minimum metadata necessary, such as session IDs, creation times, expiry times, download counters, and session status.
+- Design automatic cleanup for expired sessions, abandoned uploads, orphaned relay files, and temporary data.
+- Keep the filesystem structure equally simple and predictable, with clearly named folders for frontend code, backend code, shared utilities, configuration, documentation, and tests.
+- Avoid creating separate files or folders for things that can reasonably be grouped together.
+- Use a lightweight database suitable for the project's actual requirements. Explain why it is appropriate and when, if ever, upgrading to another database would become necessary.
+- Document the database schema, filesystem structure, and data lifecycle in the project plan before implementation.
+- Prioritize simplicity, security, maintainability, and beginner-friendliness over scalability that the project does not currently need.
+
+FEATURES (by importance)
+
+Core: any file type, two-way transfer (phonePC), chunked streaming (~16 KB chunks with bufferedAmount backpressure), progress bar, SHA-256 integrity check, quick text/clipboard transfer.
+
+Sharing modes: Direct (1 to 1), Broadcast (1 to many, capped around 10 receivers), Private (password protected).
+
+Expiry picker: 30 s / 5 min / 1 h.
+
+Security: browser-side AES-GCM encryption, password-derived keys (PBKDF2 with at least 600,000 rounds, or Argon2 via WASM) with random salt and a fresh random nonce per chunk, key material only in the URL fragment (#), receiver approval, a three-word verification check shown on both screens, rate limits and long random session IDs, real server-side expiry that closes the room, panic wipe button, "leave no trace" mode (memory only, no localStorage, cookies or cache; disk write only when the user clicks Save), never auto-open received files, warnings for executables and macro-enabled Office files.
+
+Differentiator: a metadata scrubber. Images: redraw via canvas (handle orientation first). HEIC: convert to JPG in the browser. PDF: clear author/creator/producer fields with pdf-lib. DOCX: unzip with JSZip and clear docProps/core.xml and app.xml, strip comments and tracked changes. Show the user what was found and removed, and be honest that a file can't be promised perfectly clean.
+
+Later: relay mode with encrypted blobs, TTL storage, atomic download counter, delete after first download, view-only mode; light edits (crop, rotate, resize, redaction burned into pixels, watermark, PDF merge/split/reorder, multi-file zip with one password); optional ffmpeg.wasm conversion, loaded on demand only.
+
+HARD RULES (never break)
+
+1. The server never sees file contents, passwords or keys.
+2. Use the Web Crypto API only. Never invent custom crypto.
+3. All randomness from crypto.getRandomValues, never Math.random.
+4. Never reuse an AES-GCM nonce with the same key.
+5. Convert, edit and scrub files in the browser only, never on the server.
+6. Password checks must never be server-only.
+7. Expiry must use real server TTLs, not just a browser timer.
+8. No localStorage, cookies or caching of user files.
+9. Be honest in the UI. "Delete after download" cannot work in direct P2P mode because the receiver already has the bytes; it only works in relay or view-only mode. Screenshots and compromised PCs can't be defended against.
+10. Free, permissively licensed libraries only (check ffmpeg.wasm and any GPL/AGPL licence implications). Run my own STUN/TURN and signaling.
+
+KNOWN TRAPS TO PLAN AROUND
+
+- Short or weak passwords can be brute-forced offline; enforce length and consider a PAKE such as SPAKE2.
+- Redaction drawn as a removable layer is fake; it must be flattened.
+- Race conditions on download counters; failed downloads must not burn the only allowed download.
+- Orphaned files left in storage after database deletion.
+- Large files crashing tabs; stream and cap sizes.
+- iPhone Safari and other browser quirks; test early on real devices.
+- Abuse of a public relay or TURN; rate limits, size caps, short-lived credentials.
+- Scope creep into a full document editor; keep editing tools small.
+- Features requiring HTTPS (WebRTC, camera, crypto) once off localhost.
+
+THREAT MODEL (must appear in the app and README)
+
+Protects against: login/session traces on the PC, files left in downloads or cache, phone exposure through USB, the server reading the file.
+
+Cannot protect against: keyloggers or screen capture on the PC, a receiver taking screenshots or saving the file, a compromised phone, malicious browser extensions.
+
+UI DIRECTION
+
+A single-page front end: dark, minimal, slightly cyber-themed. From top to bottom: a short intro, a "how it works" section, the portal (Send and Receive tabs), "what it protects and what it can't", then the feature list.
+
+Send tab: file picker, sharing mode, password with strength meter, expiry, download limit (with an honest warning in direct mode), toggles for metadata scrubbing, receiver approval, view-only and no-trace mode.
+
+After creating a session show a QR code, session code, countdown, three-word check, a live log and a panic button.
+
+Receive tab: code and password entry plus the three-word check.
+
+PHASES (each must end in a working, testable prototype I can commit and tag)
+
+1. Handshake: two browser tabs on one computer send a file over WebRTC (signaling server, offer/answer/ICE, data channel, chunking, backpressure, progress bar, SHA-256 check).
+
+2. Phone to PC: HTTPS deployment, STUN, session codes, QR pairing, phone UI, in-memory preview with a Save button, wired into the front end.
+
+3. Lockbox: receiver approval, three-word check, password encryption, key in URL fragment, strength rules, real expiry, rate limits, panic button, no-trace mode, safe handling of incoming files.
+
+4. Scrubber: metadata removal for images, HEIC, PDF and DOCX, with a report of what was removed.
+
+5. Reach: coturn TURN, broadcast to many receivers, expiry picker, live receiver list with kick, streaming large files.
+
+6. Relay: encrypted blob storage with TTL, atomic download limits, delete after download, view-only mode, abuse protection.
+
+7. Toolbox: crop/rotate/resize, burned-in redaction, watermark, PDF tools, zip bundles, text transfer, optional ffmpeg.wasm.
+
+8. Release: cross-browser and real-device testing, security review (npm audit, security headers, CSP), threat model docs, PWA install (without caching user files), open-source licence, README, self-hosting guide, SECURITY.md, and a real name.
+
+TASK FOR THIS SESSION (PLANNING ONLY, NO CODING)
+
+Your only job right now is to read this entire prompt carefully, understand the software I want to build, and produce a proper project plan. Do NOT write any application code, install any packages, or create any project files other than the plan itself.
+
+1. First, restate in your own words what we are building, who it is for, and what makes it different from existing tools, so I can confirm you understood it. Point out anything in this prompt that looks wrong, unrealistic or missing.
+
+2. Ask me any clarifying questions you need (stack choices, hosting, timeline, devices I can test on) before you finalize the plan.
+
+3. Write a complete plan covering: the architecture, the recommended tech stack with reasons, the folder structure for the future codebase, the database schema, the filesystem design, the 8 phases (each with goals, step-by-step tasks, risks and traps, a manual test checklist, and a clear "done when" definition), the security and threat model, the licensing and cost notes, and a realistic timeline for a beginner.
+
+4. Save the plan as plan.md inside a new folder called plan/ (so the path is plan/plan.md). If you are in plan mode and cannot write files yet, show me the plan and save it as soon as I approve it.
+
+5. Explain things in simple words, since I'm a beginner, but keep the technical depth.
+
+6. After saving, give me a short summary of the plan and stop. Do not begin Phase 1 or write any code until I explicitly say "start Phase 1".
