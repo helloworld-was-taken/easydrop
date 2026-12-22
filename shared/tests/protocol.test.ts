@@ -7,7 +7,7 @@ import {
   SESSION_CODE_LEN,
   decodeChunkFrame,
   encodeChunkFrame,
-} from '../src/index';
+} from '../src/index.ts';
 
 describe('constants', () => {
   it('chunks files at 16 KB', () => {

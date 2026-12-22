@@ -1,14 +1,19 @@
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { Server as SocketIoServer } from 'socket.io';
-import { createApp } from './app';
-import { loadConfig, type Config } from './config';
+import { createApp } from './app.ts';
+import { loadConfig, type Config } from './config.ts';
+import { RoomRegistry } from './rooms.ts';
+import { SessionStore } from './sessions.ts';
+import { attachSignaling } from './signaling.ts';
 
 export interface EasyDropServer {
   app: ReturnType<typeof createApp>;
   httpServer: HttpServer;
   io: SocketIoServer;
   config: Config;
+  rooms: RoomRegistry;
+  sessions: SessionStore;
   /** Start listening. Resolves with the port actually bound. */
   listen(): Promise<number>;
   close(): Promise<void>;
@@ -26,11 +31,17 @@ export function createServer(config: Config = loadConfig()): EasyDropServer {
     cors: { origin: false },
   });
 
+  const rooms = new RoomRegistry();
+  const sessions = new SessionStore();
+  attachSignaling(io, rooms, sessions);
+
   return {
     app,
     httpServer,
     io,
     config,
+    rooms,
+    sessions,
     listen() {
       return new Promise<number>((resolve, reject) => {
         httpServer.once('error', reject);

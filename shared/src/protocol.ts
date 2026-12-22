@@ -1,4 +1,4 @@
-import { CHUNK_FRAME_HEADER_BYTES } from './constants';
+import { CHUNK_FRAME_HEADER_BYTES } from './constants.ts';
 
 /** Thrown when a peer sends something that does not match the wire format. */
 export class ProtocolError extends Error {
@@ -47,6 +47,27 @@ export interface ChunkFrame {
   index: number;
   data: Uint8Array;
 }
+
+/**
+ * ICE candidate as it travels over the wire. Typed here instead of using the
+ * DOM type, so the shared package stays free of browser types.
+ */
+export interface IceCandidatePayload {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+/**
+ * What peers exchange to set up the data channel. In Phase 3 the whole
+ * payload is wrapped in an AES-GCM ciphertext before it leaves the browser,
+ * which is why the shape has to stay stable.
+ */
+export type SignalPayload =
+  | { kind: 'offer'; sdp: string }
+  | { kind: 'answer'; sdp: string }
+  | { kind: 'ice'; candidate: IceCandidatePayload };
 
 /**
  * Frame one chunk for the data channel: 4 byte big-endian index, then bytes.
