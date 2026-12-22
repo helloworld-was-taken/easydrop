@@ -1,2 +1,67 @@
-// The Express + socket.io server lands in Task 3.
-export {};
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { Server as SocketIoServer } from 'socket.io';
+import { createApp } from './app';
+import { loadConfig, type Config } from './config';
+
+export interface EasyDropServer {
+  app: ReturnType<typeof createApp>;
+  httpServer: HttpServer;
+  io: SocketIoServer;
+  config: Config;
+  /** Start listening. Resolves with the port actually bound. */
+  listen(): Promise<number>;
+  close(): Promise<void>;
+}
+
+export const SOCKET_PATH = '/ws';
+
+/** Wire the HTTP app and socket.io together without starting to listen. */
+export function createServer(config: Config = loadConfig()): EasyDropServer {
+  const app = createApp(config);
+  const httpServer = createHttpServer(app);
+  const io = new SocketIoServer(httpServer, {
+    path: SOCKET_PATH,
+    // The app is served from the same origin as the API. No cross-origin use.
+    cors: { origin: false },
+  });
+
+  return {
+    app,
+    httpServer,
+    io,
+    config,
+    listen() {
+      return new Promise<number>((resolve, reject) => {
+        httpServer.once('error', reject);
+        httpServer.listen(config.port, config.host, () => {
+          const address = httpServer.address();
+          resolve(typeof address === 'object' && address !== null ? address.port : config.port);
+        });
+      });
+    },
+    close() {
+      return new Promise<void>((resolve) => {
+        io.close(() => {
+          httpServer.close(() => resolve());
+        });
+      });
+    },
+  };
+}
+
+/** Start the server and log where it is. */
+export async function start(): Promise<EasyDropServer> {
+  const server = createServer();
+  const port = await server.listen();
+  console.log(`EasyDrop server listening on http://${server.config.host}:${port}`);
+  return server;
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  start().catch((error: unknown) => {
+    console.error('EasyDrop server failed to start:', error);
+    process.exitCode = 1;
+  });
+}
