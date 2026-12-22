@@ -130,11 +130,20 @@ export class TransferClient {
     this.update({ phase: 'sending', progress: null, error: null });
     this.log('info', `sending ${file.name} (${file.size} bytes)`);
 
+    let lastLoggedPercent = -1;
     try {
       const result = await sendFile(this.channel, file, {
         name: file.name,
         mime: file.type,
-        onProgress: (progress) => this.update({ progress }),
+        onProgress: (progress) => {
+          this.update({ progress });
+          // Log the send buffer now and then, so it is visible that the
+          // backpressure keeps the buffer bounded.
+          if (progress.percent >= lastLoggedPercent + 25) {
+            lastLoggedPercent = progress.percent;
+            this.log('info', `sent ${progress.percent}% (buffer ${this.channel?.bufferedAmount ?? 0} bytes)`);
+          }
+        },
       });
       this.update({
         phase: 'done',

@@ -595,6 +595,17 @@ Commit: `ci: GitHub Actions workflow, docs and phase-1 release`.
 
 **Done when:** a file moves between two tabs, the progress bar works, the digest matches, `npm test` is green in CI, and the repo has a `v0.1.0-phase1` tag.
 
+**What Phase 1 changed in this plan** (each of these was wrong or ambiguous when the phase was
+written, and the plan was corrected while building it):
+
+| Plan said | Now | Why |
+|---|---|---|
+| Backpressure: `bufferedAmountLowThreshold` default 1 MB, high-water mark 256 KB | One threshold of 256 KB for both | `bufferedamountlow` fires *below* the threshold. With a 1 MB threshold and a 256 KB high-water mark, the buffer is already below the threshold when the sender starts waiting, so the event can never arrive and the transfer hangs |
+| The client posts the session code, the server stores it | The server generates the code with `crypto.randomInt` and the client only shows it | The server owns the session list, so it can guarantee the code is unique. The SQLite table arrives in Phase 2; nothing else changes |
+| Signaling events `session:create`, `session:join` answer with events | They answer with a socket.io acknowledgement | Two events of the same name cannot be matched up to the request that caused them. The first version of the test read one code twice because of exactly this |
+| "the tree digest of zero chunks must be defined" | Defined as SHA-256 of zero bytes, and tested | A 0-byte file is a real case, not a corner nobody hits |
+| "Closing the sending tab mid-transfer shows an error, not a hang" | The receiver aborts when the data channel closes or the peer leaves, and gives up after 30 s of silence | The channel close event is immediate; the stall timer is the backstop for a network that goes quiet without closing |
+
 ---
 
 ### Phase 2 — Phone to PC
