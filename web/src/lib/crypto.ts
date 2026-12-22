@@ -3,11 +3,15 @@
  * No custom crypto, no `Math.random`, no libraries.
  */
 
-/** Hash bytes with SHA-256 and return the digest as lowercase hex. */
-export async function sha256Hex(data: Uint8Array | ArrayBuffer): Promise<string> {
+/** Hash bytes with SHA-256 and return the raw 32 digest bytes. */
+export async function sha256(data: Uint8Array<ArrayBuffer> | ArrayBuffer): Promise<Uint8Array<ArrayBuffer>> {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return toHex(new Uint8Array(digest));
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+/** Hash bytes with SHA-256 and return the digest as lowercase hex. */
+export async function sha256Hex(data: Uint8Array<ArrayBuffer> | ArrayBuffer): Promise<string> {
+  return toHex(await sha256(data));
 }
 
 /**
@@ -20,7 +24,7 @@ export async function sha256Hex(data: Uint8Array | ArrayBuffer): Promise<string>
  * This is not the same number as `sha256sum file`. It is a real end-to-end
  * integrity check, and it never needs the whole file in memory.
  */
-export async function treeDigest(chunkDigests: readonly Uint8Array[]): Promise<string> {
+export async function treeDigest(chunkDigests: readonly Uint8Array<ArrayBuffer>[]): Promise<string> {
   const total = chunkDigests.reduce((sum, digest) => sum + digest.length, 0);
   const combined = new Uint8Array(total);
   let offset = 0;

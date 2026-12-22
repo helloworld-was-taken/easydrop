@@ -1,0 +1,234 @@
+import {
+  BACKPRESSURE_HIGH_WATER_BYTES,
+  CHUNK_SIZE,
+  decodeChunkFrame,
+  encodeChunkFrame,
+} from '@easydrop/shared';
+import { sha256, treeDigest } from './crypto.ts';
+import type { DataChannelLike } from './webrtc.ts';
+
+export type { DataChannelLike };
+
+export interface Manifest {
+  name: string;
+  size: number;
+  mime: string;
+  chunks: number;
+}
+
+export interface TransferProgress {
+  received: number;
+  total: number;
+  /** 0 to 100, whole numbers, reaching 100 exactly once. */
+  percent: number;
+}
+
+export interface SendResult {
+  /** The SHA-256 tree digest of the file that was sent. */
+  digest: string;
+  bytes: number;
+  chunks: number;
+}
+
+export interface TransferResult {
+  manifest: Manifest;
+  blob: Blob;
+  /** The digest computed from the bytes that actually arrived. */
+  digest: string;
+  /** The digest the sender claimed. */
+  reportedDigest: string | null;
+  /** True when nothing was missing and the digests agree. */
+  complete: boolean;
+  /** Chunk indexes that never arrived. */
+  missingChunks: number[];
+}
+
+export interface SendOptions {
+  chunkSize?: number;
+  /** Pause sending above this many buffered bytes. */
+  highWaterMark?: number;
+  name?: string;
+  mime?: string;
+  onProgress?: (progress: TransferProgress) => void;
+}
+
+export interface ReceiveOptions {
+  onProgress?: (progress: TransferProgress) => void;
+}
+
+/** Split a file into chunks of at most `chunkSize` bytes. */
+export async function* chunkFile(
+  file: Blob,
+  chunkSize: number = CHUNK_SIZE,
+): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+  let offset = 0;
+  while (offset < file.size) {
+    const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
+    yield new Uint8Array(await slice.arrayBuffer());
+    offset += chunkSize;
+  }
+}
+
+/**
+ * Send a file over a data channel: manifest first, then the chunks, then the
+ * digest. The sending side never waits for the whole file to be read, and the
+ * browser's send buffer never grows past the high water mark.
+ */
+export async function sendFile(
+  channel: DataChannelLike,
+  file: Blob,
+  options: SendOptions = {},
+): Promise<SendResult> {
+  const chunkSize = options.chunkSize ?? CHUNK_SIZE;
+  const highWaterMark = options.highWaterMark ?? BACKPRESSURE_HIGH_WATER_BYTES;
+  const chunkCount = Math.ceil(file.size / chunkSize);
+
+  const manifest: Manifest = {
+    name: options.name ?? 'file',
+    size: file.size,
+    mime: options.mime ?? file.type ?? 'application/octet-stream',
+    chunks: chunkCount,
+  };
+  channel.send(JSON.stringify({ t: 'manifest', ...manifest }));
+
+  const digests: Uint8Array<ArrayBuffer>[] = [];
+  let bytes = 0;
+  let index = 0;
+
+  for await (const chunk of chunkFile(file, chunkSize)) {
+    await waitForRoom(channel, chunk.length, highWaterMark);
+    channel.send(encodeChunkFrame(index, chunk));
+    digests.push(await sha256(chunk));
+    bytes += chunk.length;
+    index += 1;
+    options.onProgress?.({
+      received: bytes,
+      total: file.size,
+      percent: file.size === 0 ? 100 : Math.floor((bytes / file.size) * 100),
+    });
+  }
+
+  const digest = await treeDigest(digests);
+  channel.send(JSON.stringify({ t: 'done', digest }));
+
+  return { digest, bytes, chunks: index };
+}
+
+/**
+ * Receive a file that was sent with `sendFile`. Resolves when the `done`
+ * message arrives. A missing chunk or a digest mismatch is reported, never
+ * silently ignored.
+ */
+export function receiveTransfer(
+  channel: DataChannelLike,
+  options: ReceiveOptions = {},
+): Promise<TransferResult> {
+  return new Promise<TransferResult>((resolve, reject) => {
+    const parts = new Map<number, Uint8Array<ArrayBuffer>>();
+    const digests = new Map<number, Uint8Array<ArrayBuffer>>();
+    let manifest: Manifest | null = null;
+    let received = 0;
+    let chain: Promise<void> = Promise.resolve();
+
+    const handleMessage = async (data: unknown): Promise<void> => {
+      if (typeof data === 'string') {
+        const message = JSON.parse(data) as { t: string; digest?: string; reason?: string };
+
+        if (message.t === 'manifest') {
+          const parsed = JSON.parse(data) as Manifest & { t: string };
+          manifest = {
+            name: parsed.name,
+            size: parsed.size,
+            mime: parsed.mime,
+            chunks: parsed.chunks,
+          };
+          return;
+        }
+
+        if (message.t === 'abort') {
+          reject(new Error(message.reason ?? 'the sender aborted the transfer'));
+          return;
+        }
+
+        if (message.t === 'done') {
+          const expectedChunks = manifest?.chunks ?? parts.size;
+          const missingChunks: number[] = [];
+          for (let i = 0; i < expectedChunks; i += 1) {
+            if (!parts.has(i)) missingChunks.push(i);
+          }
+
+          const ordered: Uint8Array<ArrayBuffer>[] = [];
+          const orderedDigests: Uint8Array<ArrayBuffer>[] = [];
+          for (let i = 0; i < expectedChunks; i += 1) {
+            const part = parts.get(i);
+            const digest = digests.get(i);
+            if (part && digest) {
+              ordered.push(part);
+              orderedDigests.push(digest);
+            }
+          }
+
+          const digest = await treeDigest(orderedDigests);
+          const blob = new Blob(ordered, { type: manifest?.mime ?? 'application/octet-stream' });
+
+          resolve({
+            manifest: manifest ?? { name: 'file', size: received, mime: 'application/octet-stream', chunks: 0 },
+            blob,
+            digest,
+            reportedDigest: message.digest ?? null,
+            complete: missingChunks.length === 0 && digest === message.digest,
+            missingChunks,
+          });
+        }
+        return;
+      }
+
+      if (data instanceof ArrayBuffer) {
+        const frame = decodeChunkFrame(new Uint8Array(data));
+        if (parts.has(frame.index)) return;
+        parts.set(frame.index, frame.data);
+        digests.set(frame.index, await sha256(frame.data));
+        received += frame.data.length;
+        const total = manifest?.size ?? 0;
+        options.onProgress?.({
+          received,
+          total,
+          percent: total === 0 ? 100 : Math.min(100, Math.floor((received / total) * 100)),
+        });
+      }
+    };
+
+    channel.addEventListener('message', (event) => {
+      const data = (event as { data: unknown }).data;
+      chain = chain.then(() => handleMessage(data)).catch((error: unknown) => reject(error));
+    });
+  });
+}
+
+/**
+ * Wait until the browser's send buffer has room for `needed` more bytes.
+ *
+ * `bufferedamountlow` fires when the buffer drops below the threshold, so
+ * the threshold and the high water mark are the same number. Without this the
+ * buffer grows silently until the tab freezes.
+ */
+async function waitForRoom(
+  channel: DataChannelLike,
+  needed: number,
+  highWaterMark: number,
+): Promise<void> {
+  channel.bufferedAmountLowThreshold = highWaterMark;
+
+  while (channel.bufferedAmount + needed > highWaterMark) {
+    if (channel.readyState !== 'open') {
+      throw new Error('the data channel closed while sending');
+    }
+    await new Promise<void>((resolve) => {
+      const handler = () => {
+        channel.removeEventListener('bufferedamountlow', handler);
+        resolve();
+      };
+      channel.addEventListener('bufferedamountlow', handler);
+    });
+  }
+}

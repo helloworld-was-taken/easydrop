@@ -45,7 +45,7 @@ export type WireMessage =
 /** A decoded chunk frame: the index and the bytes that followed it. */
 export interface ChunkFrame {
   index: number;
-  data: Uint8Array;
+  data: Uint8Array<ArrayBuffer>;
 }
 
 /**
@@ -73,7 +73,7 @@ export type SignalPayload =
  * Frame one chunk for the data channel: 4 byte big-endian index, then bytes.
  * The index travels in the clear so the receiver can spot gaps and reordering.
  */
-export function encodeChunkFrame(index: number, data: Uint8Array): Uint8Array {
+export function encodeChunkFrame(index: number, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(index) || index < 0) {
     throw new ProtocolError(`chunk index must be a non-negative integer, got ${index}`);
   }
@@ -88,7 +88,7 @@ export function encodeChunkFrame(index: number, data: Uint8Array): Uint8Array {
 }
 
 /** Undo `encodeChunkFrame`. */
-export function decodeChunkFrame(frame: ArrayBuffer | Uint8Array): ChunkFrame {
+export function decodeChunkFrame(frame: ArrayBuffer | Uint8Array<ArrayBuffer>): ChunkFrame {
   const bytes = frame instanceof Uint8Array ? frame : new Uint8Array(frame);
   if (bytes.length < CHUNK_FRAME_HEADER_BYTES) {
     throw new ProtocolError(
