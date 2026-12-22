@@ -54,7 +54,14 @@ export interface SendOptions {
 
 export interface ReceiveOptions {
   onProgress?: (progress: TransferProgress) => void;
+  /** Give up if nothing arrives for this long. */
+  stallTimeoutMs?: number;
+  /** Abort the transfer, for example when the other side disappears. */
+  signal?: AbortSignal;
 }
+
+/** How long the receiver waits for the next chunk before giving up. */
+export const DEFAULT_STALL_TIMEOUT_MS = 30_000;
 
 /** Split a file into chunks of at most `chunkSize` bytes. */
 export async function* chunkFile(
@@ -96,6 +103,9 @@ export async function sendFile(
   let index = 0;
 
   for await (const chunk of chunkFile(file, chunkSize)) {
+    if (channel.readyState !== 'open') {
+      throw new Error('the data channel closed while sending');
+    }
     await waitForRoom(channel, chunk.length, highWaterMark);
     channel.send(encodeChunkFrame(index, chunk));
     digests.push(await sha256(chunk));
@@ -126,11 +136,40 @@ export function receiveTransfer(
   return new Promise<TransferResult>((resolve, reject) => {
     const parts = new Map<number, Uint8Array<ArrayBuffer>>();
     const digests = new Map<number, Uint8Array<ArrayBuffer>>();
+    const stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
     let manifest: Manifest | null = null;
     let received = 0;
     let chain: Promise<void> = Promise.resolve();
 
+    // If the other side disappears mid-transfer, nothing arrives and the
+    // transfer would hang forever. This turns that into a clear error.
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearStallTimer = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const armStallTimer = () => {
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        reject(new Error('the transfer stalled — the other side stopped sending'));
+      }, stallTimeoutMs);
+    };
+    armStallTimer();
+
+    options.signal?.addEventListener('abort', () => {
+      clearStallTimer();
+      const reason = options.signal?.reason;
+      reject(
+        new Error(
+          reason instanceof Error ? reason.message : 'the other side left before the file arrived',
+        ),
+      );
+    });
+
     const handleMessage = async (data: unknown): Promise<void> => {
+      armStallTimer();
       if (typeof data === 'string') {
         const message = JSON.parse(data) as { t: string; digest?: string; reason?: string };
 
@@ -146,6 +185,7 @@ export function receiveTransfer(
         }
 
         if (message.t === 'abort') {
+          clearStallTimer();
           reject(new Error(message.reason ?? 'the sender aborted the transfer'));
           return;
         }
@@ -170,6 +210,7 @@ export function receiveTransfer(
 
           const digest = await treeDigest(orderedDigests);
           const blob = new Blob(ordered, { type: manifest?.mime ?? 'application/octet-stream' });
+          clearStallTimer();
 
           resolve({
             manifest: manifest ?? { name: 'file', size: received, mime: 'application/octet-stream', chunks: 0 },

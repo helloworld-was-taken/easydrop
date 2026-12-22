@@ -56,6 +56,7 @@ export class TransferClient {
 
   private peer: Peer | null = null;
   private channel: DataChannelLike | null = null;
+  private receiveController: AbortController | null = null;
 
   private snapshot: ClientSnapshot = {
     phase: 'idle',
@@ -84,7 +85,10 @@ export class TransferClient {
     try {
       await this.signal.connect();
       this.signal.onPeerJoined((peerId) => void this.onPeerJoined(peerId));
-      this.signal.onPeerLeft((peerId) => this.log('warn', `the other side left (${peerId})`));
+      this.signal.onPeerLeft((peerId) => {
+        this.log('warn', `the other side left (${peerId})`);
+        this.abortReceive(new Error('the other side left before the file arrived'));
+      });
       this.signal.onSignal((from, payload) => void this.onSignal(from, payload));
       this.update({ phase: 'idle' });
       this.log('info', 'connected to the signaling server');
@@ -216,11 +220,13 @@ export class TransferClient {
       opened = true;
       this.update({ phase: 'ready' });
       this.log('ok', 'the data channel is open');
+      void this.reportCandidatePair();
     };
 
     channel.addEventListener('open', markOpen);
     channel.addEventListener('close', () => {
       this.log('warn', 'the data channel closed');
+      this.abortReceive(new Error('the data channel closed before the file arrived'));
     });
 
     // The channel can already be open by the time we get here.
@@ -237,9 +243,11 @@ export class TransferClient {
 
   private async startReceiving(channel: DataChannelLike): Promise<void> {
     this.update({ phase: 'receiving', progress: null });
+    this.receiveController = new AbortController();
     try {
       const result = await receiveTransfer(channel, {
         onProgress: (progress) => this.update({ progress }),
+        signal: this.receiveController.signal,
       });
 
       const received: ReceivedFile = {
@@ -259,6 +267,25 @@ export class TransferClient {
       }
     } catch (error) {
       this.fail(error instanceof Error ? error.message : 'the transfer failed');
+    }
+  }
+
+  private abortReceive(reason: Error): void {
+    this.receiveController?.abort(reason);
+    this.receiveController = null;
+  }
+
+  private async reportCandidatePair(): Promise<void> {
+    if (!this.peer) return;
+    try {
+      // The browser needs a moment before it reports the chosen pair.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const pair = await this.peer.selectedCandidatePair();
+      if (pair) {
+        this.log('info', `candidate pair: ${pair}`);
+      }
+    } catch {
+      // A missing stats readout is not worth bothering the user about.
     }
   }
 

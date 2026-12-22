@@ -35,7 +35,9 @@ describe('health check', () => {
 
 describe('unknown routes', () => {
   it('answers 404 for a path that does not exist', async () => {
-    const response = await request(createApp(config)).get('/definitely-not-here');
+    const response = await request(
+      createApp({ ...config, webDist: join(tmpdir(), 'easydrop-does-not-exist') }),
+    ).get('/definitely-not-here');
     expect(response.status).toBe(404);
   });
 });
@@ -55,5 +57,14 @@ describe('static web app', () => {
       createApp({ ...config, webDist: join(tmpdir(), 'easydrop-does-not-exist') }),
     ).get('/healthz');
     expect(response.status).toBe(200);
+  });
+
+  it('serves the app shell for an unknown path when the app is built', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'easydrop-'));
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><title>EasyDrop</title>');
+
+    const response = await request(createApp({ ...config, webDist: dir })).get('/some/route');
+    expect(response.status).toBe(200);
+    expect(response.text).toContain('EasyDrop');
   });
 });

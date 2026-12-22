@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CHUNK_SIZE } from '@easydrop/shared';
 import { sha256, treeDigest } from '../src/lib/crypto.ts';
 import { chunkFile, receiveTransfer, sendFile, type DataChannelLike } from '../src/lib/transfer.ts';
@@ -217,5 +217,24 @@ describe('receiveTransfer', () => {
     expect(result.complete).toBe(true);
     expect(result.blob.size).toBe(0);
     expect(result.digest).toBe(sent.digest);
+  });
+
+  it('gives up when the other side stops sending', async () => {
+    vi.useFakeTimers();
+    try {
+      const receiver = new FakeChannel();
+      const received = receiveTransfer(receiver, { stallTimeoutMs: 1000 });
+
+      const failure = received.then(
+        () => 'resolved',
+        (error: Error) => error.message,
+      );
+
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(await failure).toContain('stalled');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

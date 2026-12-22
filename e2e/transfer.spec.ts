@@ -1,21 +1,28 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
-const FILE_SIZE = 256 * 1024;
+const FILE_SIZE = 1024 * 1024;
+const BIG_FILE_SIZE = 100 * 1024 * 1024;
 
-function makeTestFile(): { path: string; bytes: Buffer } {
+function makeTestFile(size: number, name = 'payload.bin'): string {
   const dir = mkdtempSync(join(tmpdir(), 'easydrop-e2e-'));
-  const path = join(dir, 'payload.bin');
-  const bytes = randomBytes(FILE_SIZE);
-  writeFileSync(path, bytes);
-  return { path, bytes };
+  const path = join(dir, name);
+  writeFileSync(path, randomBytes(size));
+  return path;
+}
+
+async function joinAsReceiver(page: import('@playwright/test').Page, code: string): Promise<void> {
+  await page.getByTestId('tab-receive').click();
+  await page.getByTestId('join-code').fill(code);
+  await page.getByTestId('join-session').click();
 }
 
 test('a file travels from one browser to the other, intact', async ({ browser }) => {
-  const { path: filePath, bytes } = makeTestFile();
+  const filePath = makeTestFile(FILE_SIZE);
+  const bytes = [...(await import('node:fs')).readFileSync(filePath)];
 
   const senderContext = await browser.newContext();
   const receiverContext = await browser.newContext();
@@ -33,9 +40,7 @@ test('a file travels from one browser to the other, intact', async ({ browser })
   expect(code).toHaveLength(6);
 
   // The receiver joins with that code.
-  await receiver.getByTestId('tab-receive').click();
-  await receiver.getByTestId('join-code').fill(code);
-  await receiver.getByTestId('join-session').click();
+  await joinAsReceiver(receiver, code);
 
   // The sender waits until the data channel is open.
   await expect(sender.getByTestId('send-file')).toBeEnabled({ timeout: 30_000 });
@@ -59,7 +64,10 @@ test('a file travels from one browser to the other, intact', async ({ browser })
     const buffer = await response.arrayBuffer();
     return Array.from(new Uint8Array(buffer));
   });
-  expect(received).toEqual(Array.from(bytes));
+  expect(received).toEqual(bytes);
+
+  // The app reports which candidate pair the browser picked.
+  await expect(sender.getByTestId('log')).toContainText('candidate pair');
 
   await senderContext.close();
   await receiverContext.close();
@@ -82,9 +90,7 @@ test('the file on disk is never touched before the receiver saves it', async ({ 
   await sender.getByTestId('create-session').click();
   const code = (await sender.getByTestId('session-code').textContent())?.trim() ?? '';
 
-  await receiver.getByTestId('tab-receive').click();
-  await receiver.getByTestId('join-code').fill(code);
-  await receiver.getByTestId('join-session').click();
+  await joinAsReceiver(receiver, code);
 
   await expect(sender.getByTestId('send-file')).toBeEnabled({ timeout: 30_000 });
   await sender.getByTestId('send-file').click();
@@ -96,5 +102,35 @@ test('the file on disk is never touched before the receiver saves it', async ({ 
   expect(await link.getAttribute('download')).toBe('note.txt');
 
   await senderContext.close();
+  await receiverContext.close();
+});
+
+test('closing the sending tab mid-transfer ends with an error, not a hang', async ({ browser }) => {
+  const filePath = makeTestFile(BIG_FILE_SIZE, 'big.bin');
+
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+
+  await sender.goto('/');
+  await receiver.goto('/');
+
+  await sender.getByTestId('file-input').setInputFiles(filePath);
+  await sender.getByTestId('create-session').click();
+  const code = (await sender.getByTestId('session-code').textContent())?.trim() ?? '';
+
+  await joinAsReceiver(receiver, code);
+
+  await expect(sender.getByTestId('send-file')).toBeEnabled({ timeout: 30_000 });
+  await sender.getByTestId('send-file').click();
+
+  // The receiver starts receiving, then the sender disappears.
+  await expect(receiver.getByTestId('progress-bar')).toBeAttached({ timeout: 30_000 });
+  await sender.close();
+
+  await expect(receiver.getByTestId('error')).toBeVisible({ timeout: 30_000 });
+  await expect(receiver.getByTestId('digest-ok')).toHaveCount(0);
+
   await receiverContext.close();
 });

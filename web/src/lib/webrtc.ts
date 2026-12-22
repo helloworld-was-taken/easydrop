@@ -114,6 +114,39 @@ export class Peer {
     this.pendingCandidates = [];
   }
 
+  /**
+   * Which candidate pair the browser actually picked: `host`, `srflx` or
+   * `relay`. It is the honest answer to "did this go over the local network,
+   * through a STUN server, or through a TURN relay".
+   */
+  async selectedCandidatePair(): Promise<string | null> {
+    if (typeof this.pc.getStats !== 'function') return null;
+
+    const stats = await this.pc.getStats();
+    let pairId: string | undefined;
+    stats.forEach((report) => {
+      const transport = report as { type?: string; selectedCandidatePairId?: string };
+      if (transport.type === 'transport' && transport.selectedCandidatePairId) {
+        pairId = transport.selectedCandidatePairId;
+      }
+    });
+    if (!pairId) return null;
+
+    const pair = stats.get(pairId) as
+      | { localCandidateId?: string; remoteCandidateId?: string }
+      | undefined;
+    if (!pair) return null;
+
+    const local = pair.localCandidateId
+      ? (stats.get(pair.localCandidateId) as { candidateType?: string } | undefined)
+      : undefined;
+    const remote = pair.remoteCandidateId
+      ? (stats.get(pair.remoteCandidateId) as { candidateType?: string } | undefined)
+      : undefined;
+
+    return `${local?.candidateType ?? 'unknown'} → ${remote?.candidateType ?? 'unknown'}`;
+  }
+
   private async flushCandidates(): Promise<void> {
     const queued = this.pendingCandidates;
     this.pendingCandidates = [];
