@@ -21,6 +21,9 @@ export interface EasyDropServer {
 
 export const SOCKET_PATH = '/ws';
 
+/** How often expired sessions are cleaned out of memory. */
+export const SESSION_SWEEP_MS = 30_000;
+
 /** Wire the HTTP app and socket.io together without starting to listen. */
 export function createServer(config: Config = loadConfig()): EasyDropServer {
   const app = createApp(config);
@@ -34,6 +37,15 @@ export function createServer(config: Config = loadConfig()): EasyDropServer {
   const rooms = new RoomRegistry();
   const sessions = new SessionStore();
   attachSignaling(io, rooms, sessions);
+
+  // Sessions are short lived. Without this sweep the in-memory list would
+  // grow for as long as the server runs.
+  const sweeper = setInterval(() => {
+    for (const session of sessions.sweep()) {
+      rooms.close(session.code);
+    }
+  }, SESSION_SWEEP_MS);
+  sweeper.unref?.();
 
   return {
     app,
@@ -52,6 +64,7 @@ export function createServer(config: Config = loadConfig()): EasyDropServer {
       });
     },
     close() {
+      clearInterval(sweeper);
       return new Promise<void>((resolve) => {
         io.close(() => {
           httpServer.close(() => resolve());
