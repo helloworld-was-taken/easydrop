@@ -26,7 +26,7 @@ introduces the two browsers; the file bytes never touch it.
 - **No encrypted signaling.** Phase 3.
 - **No phone support, no QR code, no HTTPS.** Phase 2.
 - **No metadata scrubber.** Phase 4.
-- **Sessions live in memory** and never expire yet.
+- **Sessions live in memory** and expire after five minutes. A server restart forgets them.
 
 The full, honest list is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

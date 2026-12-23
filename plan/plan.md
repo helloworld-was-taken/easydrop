@@ -600,11 +600,13 @@ written, and the plan was corrected while building it):
 
 | Plan said | Now | Why |
 |---|---|---|
-| Backpressure: `bufferedAmountLowThreshold` default 1 MB, high-water mark 256 KB | One threshold of 256 KB for both | `bufferedamountlow` fires *below* the threshold. With a 1 MB threshold and a 256 KB high-water mark, the buffer is already below the threshold when the sender starts waiting, so the event can never arrive and the transfer hangs |
+| Backpressure: `bufferedAmountLowThreshold` default 1 MB, high-water mark 256 KB | The threshold sits **below** the pause point: 240 KB (the 256 KB high water mark minus one 16 KB chunk) | `bufferedamountlow` fires only when the buffer *decreases past* the threshold. With the threshold at or above the pause point, the buffer can already be below it when the sender starts waiting, there is no downward crossing left to report, and the event never arrives — the transfer hangs forever with no error and no progress. Using one number for both is the same bug in a different shape |
 | The client posts the session code, the server stores it | The server generates the code with `crypto.randomInt` and the client only shows it | The server owns the session list, so it can guarantee the code is unique. The SQLite table arrives in Phase 2; nothing else changes |
 | Signaling events `session:create`, `session:join` answer with events | They answer with a socket.io acknowledgement | Two events of the same name cannot be matched up to the request that caused them. The first version of the test read one code twice because of exactly this |
 | "the tree digest of zero chunks must be defined" | Defined as SHA-256 of zero bytes, and tested | A 0-byte file is a real case, not a corner nobody hits |
 | "Closing the sending tab mid-transfer shows an error, not a hang" | The receiver aborts when the data channel closes or the peer leaves, and gives up after 30 s of silence | The channel close event is immediate; the stall timer is the backstop for a network that goes quiet without closing |
+| Nothing said about the *sender* when the other side disappears | The sender also wakes up on the channel's `close` event and fails with an error | A sender blocked on a full send buffer waits for `bufferedamountlow`, which never arrives on a dead channel. The sender hung instead of failing |
+| A socket belongs to one session | A socket leaves its old room before it joins a new one | Creating a second session left the socket in the first room, where it kept hearing about unrelated peers, and that room was never cleaned up |
 
 ---
 

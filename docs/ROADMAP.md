@@ -23,11 +23,22 @@ Done, and verified by the automated tests:
 - [x] Progress reaches 100 % exactly once and the transfer completes.
 - [x] The received bytes are identical to the sent bytes, byte for byte.
 - [x] The tree digest matches on both sides.
-- [x] A 100 MB file transfers without the tab becoming unresponsive (3.9 s locally), and
-      `bufferedAmount` stays bounded by the 256 KB high-water mark.
+- [x] A 100 MB file transfers without the tab becoming unresponsive (about 4 s locally), and
+      `bufferedAmount` stays bounded by the 256 KB high water mark.
 - [x] Closing the sending tab mid-transfer ends with an error, not a hang.
 - [x] The app reports the selected candidate pair (`host`, `srflx` or `relay`).
 - [x] `npm test`, `npm run typecheck` and `npm run test:e2e` are green.
+
+Fixed after the first release of the phase:
+
+- The 100 MB transfer used to hang forever once the send buffer filled up. The browser only
+  raises `bufferedamountlow` when the buffer *decreases past* the threshold, and the
+  threshold sat at the same level the sender paused on, so the event never arrived. The
+  threshold now sits below the pause point. See `plan/plan.md` for the full note.
+- The sender used to wait forever if the other side disappeared while it was waiting for
+  room in the buffer. It now fails with an error instead.
+- A socket that created a second session stayed in the first room and heard about
+  unrelated peers. It now leaves the old room first.
 
 Still to do by hand, before the phase is called finished: run the two tabs in one browser window
 by hand and watch the live log.

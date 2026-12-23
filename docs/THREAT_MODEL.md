@@ -44,7 +44,8 @@ This repository is **Phase 1 of 8**. Today it is a working prototype, not a safe
   the file name and the traffic shape. Client-side AES-GCM arrives in Phase 3.
 - **The signaling is not encrypted yet.** The offer, the answer and the ICE candidates are
   plain JSON. Phase 3 wraps every payload in AES-GCM.
-- **Sessions live in memory.** A server restart forgets them, and there is no expiry yet.
+- **Sessions live in memory.** A server restart forgets them. A session expires after five
+  minutes and the server then refuses new peers and drops the room.
 - **There is no QR code and no phone support.** Phase 2 adds HTTPS, QR pairing and TURN.
 - **The scrubber does not exist yet.** Phase 4 adds it.
 
