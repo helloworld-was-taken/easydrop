@@ -68,6 +68,97 @@ function bytesOfSize(size: number): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+/**
+ * A data channel that behaves like a browser.
+ *
+ * The important difference from the simple fake above: `bufferedamountlow`
+ * fires only when the buffer *decreases past* the threshold. A browser
+ * compares the amount it is replacing with the threshold, so a buffer that
+ * is already below the threshold never raises the event again — it just
+ * keeps shrinking. The simple fake fires on every drain, which hides the
+ * bug that hangs the transfer.
+ */
+class BrowserLikeChannel implements DataChannelLike {
+  binaryType = 'arraybuffer';
+  readyState = 'open';
+  sent: (string | ArrayBuffer)[] = [];
+  maxBufferedAmount = 0;
+
+  private buffer = 0;
+  private threshold = 0;
+  private lowReached = false;
+  private draining = false;
+  /** Set to false to model a link that has gone quiet. */
+  autoDrain = true;
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  get bufferedAmount(): number {
+    return this.buffer;
+  }
+
+  get bufferedAmountLowThreshold(): number {
+    return this.threshold;
+  }
+
+  set bufferedAmountLowThreshold(value: number) {
+    // A browser ignores a threshold of zero.
+    this.threshold = Math.max(1, value);
+  }
+
+  send(data: ArrayBuffer | ArrayBufferView | string): void {
+    if (typeof data === 'string') {
+      this.sent.push(data);
+      this.buffer += data.length;
+    } else if (data instanceof ArrayBuffer) {
+      this.sent.push(data);
+      this.buffer += data.byteLength;
+    } else {
+      this.sent.push(data.buffer as ArrayBuffer);
+      this.buffer += data.byteLength;
+    }
+    this.maxBufferedAmount = Math.max(this.maxBufferedAmount, this.buffer);
+    if (this.buffer > this.threshold) this.lowReached = false;
+    this.scheduleDrain();
+  }
+
+  close(): void {
+    this.readyState = 'closed';
+    for (const listener of [...(this.listeners.get('close') ?? [])]) {
+      listener({});
+    }
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  /** The browser empties the send buffer as fast as the link allows. */
+  private scheduleDrain(): void {
+    if (this.draining || !this.autoDrain) return;
+    this.draining = true;
+    setTimeout(() => {
+      this.draining = false;
+      const previous = this.buffer;
+      this.buffer = 0;
+      // The event fires only when the amount being replaced was above the
+      // threshold and the new amount is at or below it.
+      if (previous > this.threshold && this.buffer <= this.threshold && !this.lowReached) {
+        this.lowReached = true;
+        for (const listener of [...(this.listeners.get('bufferedamountlow') ?? [])]) {
+          listener({});
+        }
+      }
+      if (this.buffer > 0) this.scheduleDrain();
+    }, 0);
+  }
+}
+
 async function collect(chunks: AsyncIterable<Uint8Array<ArrayBuffer>>): Promise<Uint8Array<ArrayBuffer>> {
   const parts: Uint8Array<ArrayBuffer>[] = [];
   for await (const chunk of chunks) {
@@ -145,6 +236,43 @@ describe('sendFile', () => {
 
     const expected = await treeDigest([await sha256(bytes)]);
     expect(result.digest).toBe(expected);
+  });
+
+  it('keeps sending when the buffer drains past the threshold', async () => {
+    // The browser raises `bufferedamountlow` only when the buffer decreases
+    // past the threshold. If the sender pauses above that point, the event
+    // never arrives and the transfer hangs forever.
+    const channel = new BrowserLikeChannel();
+    const file = new Blob([bytesOfSize(1024 * 1024)]);
+
+    const result = await sendFile(channel, file, { highWaterMark: 256 * 1024 });
+
+    expect(result.bytes).toBe(1024 * 1024);
+    expect(result.chunks).toBe(64);
+    expect(channel.maxBufferedAmount).toBeLessThanOrEqual(256 * 1024);
+  });
+
+  it('pauses on the high water mark, not on the threshold', async () => {
+    const channel = new BrowserLikeChannel();
+
+    await sendFile(channel, new Blob([bytesOfSize(1024 * 1024)]), { highWaterMark: 256 * 1024 });
+
+    // The threshold has to sit below the pause point, or there is no
+    // downward crossing to report.
+    expect(channel.bufferedAmountLowThreshold).toBeLessThan(256 * 1024);
+  });
+
+  it('gives up when the channel closes while the sender is waiting for room', async () => {
+    const channel = new BrowserLikeChannel();
+    // The link goes quiet, so the buffer never drains and the sender is
+    // stuck waiting for room. The other side then goes away.
+    channel.autoDrain = false;
+    const file = new Blob([bytesOfSize(1024 * 1024)]);
+
+    const sending = sendFile(channel, file, { highWaterMark: 256 * 1024 });
+    setTimeout(() => channel.close(), 10);
+
+    await expect(sending).rejects.toThrow(/closed/);
   });
 });
 

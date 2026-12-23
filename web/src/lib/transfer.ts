@@ -90,6 +90,12 @@ export async function sendFile(
   const highWaterMark = options.highWaterMark ?? BACKPRESSURE_HIGH_WATER_BYTES;
   const chunkCount = Math.ceil(file.size / chunkSize);
 
+  // The buffer must have drained to this point before the next chunk fits.
+  // It is also the level the browser reports on, so it has to sit *below*
+  // the pause point — see `waitForRoom`.
+  const resumeAt = Math.max(1, highWaterMark - chunkSize);
+  channel.bufferedAmountLowThreshold = resumeAt;
+
   const manifest: Manifest = {
     name: options.name ?? 'file',
     size: file.size,
@@ -106,7 +112,7 @@ export async function sendFile(
     if (channel.readyState !== 'open') {
       throw new Error('the data channel closed while sending');
     }
-    await waitForRoom(channel, chunk.length, highWaterMark);
+    await waitForRoom(channel, resumeAt);
     channel.send(encodeChunkFrame(index, chunk));
     digests.push(await sha256(chunk));
     bytes += chunk.length;
@@ -247,29 +253,44 @@ export function receiveTransfer(
 }
 
 /**
- * Wait until the browser's send buffer has room for `needed` more bytes.
+ * Wait until the browser's send buffer has room for another chunk.
  *
- * `bufferedamountlow` fires when the buffer drops below the threshold, so
- * the threshold and the high water mark are the same number. Without this the
- * buffer grows silently until the tab freezes.
+ * Two numbers matter here and they must not be the same one.
+ *
+ * `resumeAt` is the level the buffer has to drain to before the next chunk
+ * fits. The browser's `bufferedamountlow` event is the signal for that, and
+ * a browser only raises it when the buffer *decreases past*
+ * `bufferedAmountLowThreshold`. So the threshold has to sit at or below
+ * `resumeAt`: if it sits above, the buffer can be waiting for room while
+ * already being below the threshold, there is no downward crossing left to
+ * report, and the event never arrives. The transfer then hangs forever with
+ * no error and no progress — the worst possible failure.
+ *
+ * `bufferedAmountLowThreshold` is therefore set to `resumeAt` by the
+ * caller, once, before the first chunk goes out.
  */
-async function waitForRoom(
-  channel: DataChannelLike,
-  needed: number,
-  highWaterMark: number,
-): Promise<void> {
-  channel.bufferedAmountLowThreshold = highWaterMark;
-
-  while (channel.bufferedAmount + needed > highWaterMark) {
+async function waitForRoom(channel: DataChannelLike, resumeAt: number): Promise<void> {
+  while (channel.bufferedAmount > resumeAt) {
     if (channel.readyState !== 'open') {
       throw new Error('the data channel closed while sending');
     }
-    await new Promise<void>((resolve) => {
-      const handler = () => {
-        channel.removeEventListener('bufferedamountlow', handler);
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        channel.removeEventListener('bufferedamountlow', onLow);
+        channel.removeEventListener('close', onClose);
+      };
+      const onLow = () => {
+        cleanup();
         resolve();
       };
-      channel.addEventListener('bufferedamountlow', handler);
+      // The other side can go away while the buffer is full. Without this
+      // the sender would wait for an event that can never arrive.
+      const onClose = () => {
+        cleanup();
+        reject(new Error('the data channel closed while sending'));
+      };
+      channel.addEventListener('bufferedamountlow', onLow);
+      channel.addEventListener('close', onClose);
     });
   }
 }
