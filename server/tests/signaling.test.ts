@@ -158,6 +158,39 @@ describe('signaling', () => {
     }
   });
 
+  it('leaves the old room when the same socket creates a second session', async () => {
+    const server = await startServer();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const client = connect(`http://127.0.0.1:${port}`);
+    const joiner = connect(`http://127.0.0.1:${port}`);
+
+    try {
+      const first = await request<CreateResult>(client, 'session:create');
+      const second = await request<CreateResult>(client, 'session:create');
+      expect(first.ok && second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
+
+      let sawPeerJoined = false;
+      client.on('peer:joined', () => {
+        sawPeerJoined = true;
+      });
+
+      // Somebody joins the *first* session. The client is no longer in that
+      // room, so it must not hear about it.
+      const joined = await request<JoinResult>(joiner, 'session:join', { code: first.code });
+      expect(joined.ok).toBe(true);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(sawPeerJoined).toBe(false);
+      // Only the joiner is in that room now.
+      expect(server.rooms.peers(first.code)).toEqual([joiner.id]);
+    } finally {
+      client.close();
+      joiner.close();
+      await server.close();
+    }
+  });
+
   it('tells the room when a peer leaves', async () => {
     const server = await startServer();
     const port = (server.httpServer.address() as { port: number }).port;

@@ -37,8 +37,25 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
 
     const asRoomSocket = socket as unknown as RoomSocket;
 
+    /**
+     * Leave the room the socket is in, if any.
+     *
+     * A socket belongs to one session at a time. Without this, creating a
+     * second session would leave the socket in the first room, where it
+     * would keep hearing about peers that have nothing to do with it, and
+     * the room would never be cleaned up.
+     */
+    const leaveCurrentRoom = (): void => {
+      if (!joinedCode) return;
+      const code = joinedCode;
+      joinedCode = null;
+      rooms.leave(code, asRoomSocket);
+      rooms.broadcast(code, 'peer:left', { peerId: socket.id });
+    };
+
     socket.on('session:create', (_payload: unknown, ack?: Ack<CreateResult>) => {
       const session = sessions.create(DEFAULT_SESSION_TTL_MS);
+      leaveCurrentRoom();
       joinedCode = session.code;
       rooms.join(session.code, asRoomSocket);
       ack?.({ ok: true, code: session.code, expiresAt: session.expiresAt });
@@ -52,6 +69,7 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
         return;
       }
 
+      leaveCurrentRoom();
       joinedCode = session.code;
       rooms.join(session.code, asRoomSocket);
       ack?.({ ok: true, code: session.code, expiresAt: session.expiresAt });
@@ -73,11 +91,7 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
     });
 
     socket.on('disconnect', () => {
-      if (!joinedCode) return;
-      const code = joinedCode;
-      joinedCode = null;
-      rooms.leave(code, asRoomSocket);
-      rooms.broadcast(code, 'peer:left', { peerId: socket.id });
+      leaveCurrentRoom();
     });
   });
 }
