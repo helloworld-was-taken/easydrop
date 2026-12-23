@@ -1,6 +1,6 @@
 # EasyDrop — Project Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Each task is numbered, written in RED-GREEN order, and ends with the commit that lands it. The manual checklist at the end of each phase uses checkbox (`- [ ]`) syntax.
 
 **Goal:** Build a browser-based, no-install, no-login tool that moves files from a phone to an untrusted shared computer directly over WebRTC, with an honest threat model and a metadata scrubber that runs before anything leaves the phone.
 
@@ -616,18 +616,338 @@ written, and the plan was corrected while building it):
 
 **Tasks**
 
-1. Set up the Oracle Always Free VPS: Ubuntu image, non-root user with sudo, SSH key-only login, `ufw` allowing 22/80/443/3478/5349, unattended security updates, fail2ban.
-2. DuckDNS hostname + cron updater script (`infra/duckdns-update.sh`) so the hostname survives IP changes.
-3. Caddy: reverse proxy `easydrop.example.duckdns.org` → `localhost:3000`, automatic TLS, HSTS, security headers.
-4. coturn: `infra/coturn/turnserver.conf` with `use-auth-secret`, `static-auth-secret` from an env file, `realm`, `cert`/`pkey` pointing at Caddy's certs, `no-multicast-peers`, `denied-peer-ip` ranges for private ranges (a plain internet client should not be able to use TURN to reach a LAN host). Port range 49160-49200 relayed.
-5. `web/src/lib/config.ts` — runtime config fetched from `/api/config` (ICE servers, chunk size, limits). Never hardcode TURN credentials in the client bundle; request short-lived TURN credentials from `/api/turn-credentials` (coturn `use-auth-secret` → HMAC-SHA1 time-based username `expiry:client`, password `base64(HMAC-SHA1(secret, username))`).
-6. `server/src/sessions.ts` — session create/join against SQLite; `POST /api/sessions`, `POST /api/sessions/:code/join`.
-7. Session code: 6 characters from an unambiguous alphabet (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789` — no `I`, `O`, `0`, `1`), generated with `crypto.randomInt` on the server. Long random IDs (16 bytes hex) are the internal primary key.
-8. QR code: `qrcode` library, **client-side**, encoding `https://host/r#c=CODE&k=base64url(S)`.
-9. `web/src/components/SessionView.tsx` — QR, big session code, countdown timer, live event log, and a placeholder for the panic button.
-10. `web/src/lib/session.ts` — read the fragment, `history.replaceState()` immediately to strip it, derive `secretHash`, join.
-11. Phone UI: in-memory preview of the received file (image preview, text preview, generic metadata row for other types) with a **Save** button. Nothing is written to disk before the click.
-12. Mobile viewport and touch layout pass.
+Each task is a self-contained brief, in the same shape as Phase 1: it names the files, the
+test that proves it, and the commit that lands it. Steps are written in RED-GREEN order —
+the test is written and watched fail before the code exists.
+
+Phase 2 has two kinds of task. **Code tasks** have an automated test and a RED-GREEN
+step. **Setup tasks** have no unit test — they change a machine, not a file — so their
+"test" is a named manual check, written in the same place the test would be.
+
+#### Task 1: The VPS, hardened
+
+Files: `infra/duckdns-update.sh`, `infra/systemd/keepalive.service`, `infra/systemd/keepalive.timer`, `infra/README.md`.
+
+Steps:
+1. Create the Oracle Always Free VM: Ubuntu 24.04, 1 GB RAM (AMD) or 4 ARM cores, a boot
+   volume of at least 50 GB. If signup fails with "capacity", retry a few times and then
+   use the fallback: Hetzner CX22, pay for one month only.
+2. Create a non-root user with `sudo`. Copy your SSH public key in. **Disable password
+   login** in `/etc/ssh/sshd_config` (`PasswordAuthentication no`) and check the change
+   before you close the old session.
+3. `ufw` allows only 22, 80, 443, 3478, 5349 and 49160-49200 (the TURN relay range).
+   `ufw default deny incoming`.
+4. `unattended-upgrades` on, `fail2ban` running with `sshd` enabled.
+5. `infra/duckdns-update.sh` updates the DuckDNS hostname to the box's current IP, and a
+   cron job runs it every 5 minutes. The hostname has to survive an IP change, so this
+   cannot be a one-off.
+6. A systemd timer pings `/healthz` every 5 minutes so Oracle does not reclaim the idle
+   instance, and restarts the app if it is down.
+7. **Manual check:** log in as the non-root user with the key only; password login is
+   refused; `sudo ufw status` lists exactly the ports above; `systemctl is-active
+   fail2ban` says active; the DuckDNS hostname resolves to the box's public IP.
+
+Commit: `infra: oracle vps hardening, duckdns updater and keepalive timer`.
+
+#### Task 2: Caddy in front of the app
+
+Files: `infra/Caddyfile`.
+
+Steps:
+1. Install Caddy. `infra/Caddyfile` proxies `easydrop.example.duckdns.org` to
+   `localhost:3000`, with automatic HTTPS from Let's Encrypt.
+2. Add the headers from Phase 3 now, because they are cheap now and annoying to add later:
+   `Strict-Transport-Security`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options`,
+   `X-Frame-Options: DENY`, `Permissions-Policy`, and a `Content-Security-Policy` of
+   `default-src 'self'`.
+3. `http://` on the hostname redirects to `https://`.
+4. **Manual check:** `curl -I https://host` answers 200 and shows every header above;
+   `curl -I http://host` answers 301 to the `https://` URL.
+
+Commit: `infra: caddy reverse proxy with tls and the security headers`.
+
+#### Task 3: coturn, the relay
+
+Files: `infra/coturn/turnserver.conf`.
+
+Steps:
+1. Install coturn. `turnserver.conf` uses `use-auth-secret` with the shared secret read
+   from an env file that is **never committed** — `.env.example` gets a dummy value.
+2. `realm` is the hostname. `cert` and `pkey` point at Caddy's certificate files.
+3. `no-multicast-peers`, and `--denied-peer-ip` for the private ranges, so a plain
+   internet client cannot use TURN to reach a machine on someone's LAN.
+4. `min-port 49160`, `max-port 49200` — the same range `ufw` opens.
+5. **Manual check:** `turnutils_uclient` connects with a generated credential and relays
+   traffic; in the browser's stats panel a `relay` candidate pair shows up.
+
+Commit: `infra: coturn with time-based credentials and denied private ranges`.
+
+#### Task 4: The SQLite session store
+
+Files: `server/src/db.ts`, `server/tests/db.test.ts`.
+
+Steps:
+1. RED: `db.test.ts` opens a database in a temp folder, creates the `sessions` table from
+   the schema in this file, inserts a session, reads it back by code, and sweeps a row
+   whose `expires_at` has passed. The test also asserts that a `secret_hash` can be read
+   but that no column holds the secret itself.
+2. GREEN: `db.ts` uses `DatabaseSync` from `node:sqlite` — no npm dependency, no native
+   build. All SQL lives in this one file. No ORM: raw SQL, so a beginner can read the
+   whole schema in one screen.
+3. The two tables from the database design section, exactly as written there:
+   `sessions` and `relay_objects` (the second one stays empty until Phase 6).
+4. The sweeper runs at startup and every 30 seconds: delete rows whose `expires_at` has
+   passed, set their `status` to `expired`, and delete them.
+5. **Manual check:** none needed — this task is covered by its test.
+
+Commit: `feat(server): sqlite session store with the schema in one file`.
+
+#### Task 5: Session create and join over HTTP
+
+Files: `server/src/app.ts`, `server/src/sessions.ts`, `server/tests/sessions-api.test.ts`.
+
+Steps:
+1. RED: `sessions-api.test.ts` — `POST /api/sessions` answers 201 with a 6-character code
+   from the unambiguous alphabet and an expiry; `POST /api/sessions/:code/join` answers
+   200 for a known code, 404 for an unknown one, and 410 for an expired one; both hit the
+   SQLite file, not memory.
+2. GREEN: the routes are added to `app.ts`. `sessions.ts` is rewritten on top of `db.ts`.
+   The old socket.io `session:create` and `session:join` events are **removed** — the
+   session is a REST thing now, and socket.io is left with signalling only. The existing
+   server tests and the Playwright tests are updated in the same commit.
+3. The session code is generated with `crypto.randomInt` on the server, never
+   `Math.random`, so the code is unique. The internal primary key is 16 random bytes as
+   hex. The `salt` is 16 random bytes and the server hands it out — it is public and
+   exists for PBKDF2 in Phase 3.
+4. `mode` is `direct` and `max_peers` is 2 for now. The columns exist so the schema does
+   not have to change in Phase 5, but the UI only offers direct mode.
+5. **Manual check:** none needed — this task is covered by its test.
+
+Commit: `feat(server): session create and join over http, backed by sqlite`.
+
+#### Task 6: The browser makes the secret and proves it
+
+Files: `shared/src/protocol.ts`, `web/src/lib/session.ts`, `web/src/lib/crypto.ts`,
+`server/src/sessions.ts`, `web/tests/session.test.ts`.
+
+Steps:
+1. RED: `session.test.ts` — the browser can make a 32-byte secret with
+   `crypto.getRandomValues` and derive `SHA-256(S)`; the server refuses a join whose hash
+   does not match the stored one (`403`, `BAD_PROOF`); the server never stores `S` itself,
+   only its hash.
+2. GREEN: the browser generates the secret and sends only the hash. The server compares
+   the hash with `crypto.timingSafeEqual` and refuses a mismatch. The secret never travels
+   to the server — it travels in the QR fragment, phone to phone.
+3. The join request is the proof of possession: you cannot join a session without the
+   secret, so a session code alone is not enough to take over somebody's session.
+4. `web/src/lib/crypto.ts` grows `randomBytes` and `sha256Hex` helpers. `Math.random` is
+   never used anywhere in the project.
+5. **Manual check:** none needed — this task is covered by its test.
+
+Commit: `feat(web): the browser makes the session secret and proves it`.
+
+#### Task 7: Runtime config from the server
+
+Files: `server/src/config.ts`, `server/src/app.ts`, `web/src/lib/config.ts`,
+`server/tests/config-api.test.ts`.
+
+Steps:
+1. RED: `config-api.test.ts` — `GET /api/config` answers 200 with the ICE servers, the
+   chunk size and the limits; it contains no TURN credential and no shared secret.
+2. GREEN: the server reads its own config from the environment and serves the parts the
+   browser needs. `web/src/lib/config.ts` fetches it at startup and the app waits for it
+   before it creates a peer connection. Nothing is hardcoded in the client bundle.
+3. The app still works when `/api/config` fails: fall back to host candidates only, and
+   say so in the live log.
+4. **Manual check:** `curl https://host/api/config` shows the JSON and no secrets.
+
+Commit: `feat(web): fetch the runtime config from the server`.
+
+#### Task 8: Short-lived TURN credentials
+
+Files: `server/src/turn.ts`, `server/src/app.ts`, `server/tests/turn.test.ts`.
+
+Steps:
+1. RED: `turn.test.ts` — the credential endpoint answers with a username of the form
+   `expiry:client` and a password that is `base64(HMAC-SHA1(secret, username))`, checked
+   against a known-answer vector; the shared secret is not in the response; a credential
+   for a time in the past is refused.
+2. GREEN: the server computes the credential with the shared secret from the environment.
+   The secret never leaves the server, and the client only ever holds a credential that
+   expires.
+3. `GET /api/turn-credentials` returns the username, the password and the expiry in
+   seconds. The client asks for it when it needs a relay, not at startup.
+4. **Manual check:** none needed — this task is covered by its test.
+
+Commit: `feat(server): short-lived turn credentials from a shared secret`.
+
+#### Task 9: The QR code, made in the browser
+
+Files: `web/src/lib/qr.ts`, `web/tests/qr.test.ts`, `web/package.json`.
+
+Steps:
+1. RED: `qr.test.ts` — the QR payload is exactly `https://host/r#c=CODE&k=base64url(S)`;
+   the secret is in the **fragment**, never in the path or the query string; and no
+   network call is made to make the code.
+2. GREEN: the `qrcode` package (MIT) renders the code in the browser. The payload is
+   built from the hostname, the session code and the base64url secret.
+3. The library is bundled locally. No CDN, no external request, no third-party script —
+   the whole point of the project.
+4. **Manual check:** none needed — this task is covered by its test.
+
+Commit: `feat(web): client-side qr code for the session url`.
+
+#### Task 10: Read the fragment and wipe it from the address bar
+
+Files: `web/src/lib/session.ts`, `web/tests/session.test.ts`.
+
+Steps:
+1. RED: `session.test.ts` — parsing `c=CODE&k=SECRET` gives the code and the secret;
+   a fragment with a missing or malformed part is refused; the base64url decoder rejects
+   a bad character.
+2. GREEN: the app reads the fragment on load, and calls `history.replaceState()` right
+   away to rewrite the URL to one without the fragment. The secret lives in a JS closure
+   and nothing else.
+3. **This cannot be fully automated.** The browser history is not reachable from a test.
+   The e2e test checks that the address bar no longer has the fragment after joining;
+   the rest is on the reader of the code.
+4. The threat model says this plainly: the secret can still survive in browser history
+   until the user clears it. No web app can do better.
+5. **Manual check:** open the QR link on the phone, join, and look at the address bar —
+   the fragment is gone.
+
+Commit: `feat(web): read the session fragment and strip it from the url`.
+
+#### Task 11: The session screen — QR, code, countdown, panic placeholder
+
+Files: `web/src/components/SessionView.tsx`, `web/src/components/Countdown.tsx`,
+`web/src/lib/countdown.ts`, `web/tests/countdown.test.ts`, `e2e/transfer.spec.ts`.
+
+Steps:
+1. RED: `countdown.test.ts` — the countdown counts down from the expiry and reaches zero
+   on time; at zero the client refuses to start a transfer.
+2. GREEN: `SessionView` shows the QR code, the big session code, the countdown and the
+   live log. The countdown is driven by the server's `expiresAt`, not by a local guess.
+3. The panic button is a **placeholder** in this phase: it is rendered, it says plainly
+   that it does nothing yet, and the real wipe arrives in Phase 3. An unfinished button
+   that pretends to work is worse than no button.
+4. The e2e test asserts the QR is on the screen and that the countdown counts down.
+5. **Manual check:** the QR scans with the phone's **native camera app** and opens the
+   session. No in-app camera, no permission prompt.
+
+Commit: `feat(web): qr code, session code, countdown and a panic placeholder`.
+
+#### Task 12: Preview the file in memory, then save it
+
+Files: `web/src/lib/preview.ts`, `web/src/components/ReceiveTab.tsx`,
+`web/tests/preview.test.ts`, `e2e/transfer.spec.ts`.
+
+Steps:
+1. RED: `preview.test.ts` — an image is detected as an image, text as text, anything else
+   as generic; the preview never writes anything; the file name and size are shown.
+2. GREEN: the receiver shows a preview from the bytes in memory: an image preview, a text
+   preview, and a metadata row for anything else. Then a **Save** button.
+3. Nothing is written to disk before the Save click. The blob URL is revoked when it is
+   replaced, and on unmount.
+4. The e2e test asserts the file is not on disk before Save and is byte-identical after.
+5. **Manual check:** `ls` in the Downloads folder shows nothing until Save is clicked.
+
+Commit: `feat(web): preview the received file in memory with a save button`.
+
+#### Task 13: Two ways to save on a phone
+
+Files: `web/src/components/ReceiveTab.tsx`, `web/src/lib/save.ts`, `web/tests/save.test.ts`.
+
+Steps:
+1. RED: `save.test.ts` — the save path is picked by what the browser supports:
+   `showSaveFilePicker` when it exists, `navigator.share` when it exists, and a Blob URL
+   opened in a new tab as the last resort. The right one is chosen for the browser in
+   front of it, and nothing ever auto-opens.
+2. GREEN: the Save button uses the picked path. On iOS, `navigator.share` with the file
+   is the only path that works; a Blob URL opened in a new tab is the manual fallback for
+   "Save to Files".
+3. A file that Safari cannot save with `<a download>` still gets to the user.
+4. **This cannot be tested on this machine.** It needs a real iPhone. The unit test proves
+   the choice is right; the phone proves it works.
+5. **Manual check:** on the iPhone, the file appears in Files after Save, with the right
+   name.
+
+Commit: `feat(web): save paths that work on a phone`.
+
+#### Task 14: The layout on a small screen
+
+Files: `web/src/styles/app.css`, `web/index.html`.
+
+Steps:
+1. The viewport meta tag is right for a phone, the tap targets are big enough, and the
+   session code and QR code fit on a narrow screen.
+2. The Send and Receive tabs are usable with a thumb, and nothing scrolls sideways.
+3. **Manual check:** open the app on the phone and use it with one hand. The e2e suite
+   cannot see this.
+
+Commit: `feat(web): layout that works on a phone screen`.
+
+#### Task 15: ICE servers and the relay, wired end to end
+
+Files: `web/src/lib/webrtc.ts`, `web/src/lib/client.ts`, `web/src/lib/config.ts`,
+`e2e/transfer.spec.ts`.
+
+Steps:
+1. RED: the e2e test asserts the app asks for TURN credentials and passes them to the
+   peer connection when a relay is needed, and that the credential is not in the bundle.
+2. GREEN: `createPeer` takes the ICE servers from the runtime config. When a direct
+   candidate fails, the app asks for a short-lived credential and retries with the relay.
+3. The log says which candidate pair was chosen: `host`, `srflx` or `relay`. That is the
+   honest answer to "did this go over the local network, through a STUN server, or
+   through a relay".
+4. **Manual check:** block UDP on both sides and watch the `relay` candidate pair appear.
+
+Commit: `feat(web): ice servers from the runtime config with a turn fallback`.
+
+#### Task 16: A phone that goes to sleep
+
+Files: `web/src/lib/heartbeat.ts`, `web/src/lib/client.ts`, `web/tests/heartbeat.test.ts`.
+
+Steps:
+1. RED: `heartbeat.test.ts` — the heartbeat counts missed beats and reports a dead
+   connection after the timeout; a live connection never reports one.
+2. GREEN: the client pings every 3 seconds. A `visibilitychange` handler warns the user
+   to keep the tab open, because a backgrounded phone browser stops its timers and may
+   drop the data channel.
+3. When the connection is dead, the client says so and offers to start over, instead of
+   spinning forever.
+4. **Manual check:** lock the phone during a transfer and come back. The other side must
+   show a clear failure, not a spinner.
+
+Commit: `feat(web): heartbeat and a warning when the tab goes to sleep`.
+
+#### Task 17: CI, docs and the public release of Phase 2
+
+Files: `.github/workflows/ci.yml`, `README.md`, `docs/ROADMAP.md`, `docs/THREAT_MODEL.md`,
+`docs/SELF_HOSTING.md`, `plan/plan.md`.
+
+Steps:
+1. `docs/SELF_HOSTING.md` — the Oracle, DuckDNS, Caddy and coturn steps, written so a
+   beginner can follow them without guessing.
+2. `README.md` says Phase 2 is out, and what it still cannot do.
+3. `docs/THREAT_MODEL.md` gets the honest limits of this phase.
+4. `docs/ROADMAP.md` moves Phase 2 to done.
+5. The manual checklist below is run and ticked. Every item needs a real phone.
+6. Tag `v0.2.0-phase2`.
+
+Commit: `ci: github actions, self-hosting guide and phase-2 release`.
+
+**What Phase 2 changed in this plan** (each of these was wrong or ambiguous when the phase
+was written, and the plan was corrected while breaking it down):
+
+| Plan said | Now | Why |
+|---|---|---|
+| Session create and join are socket.io events | They are HTTP routes; socket.io is left with signalling only | A session is a thing with a lifetime and a row in a database, not a socket event. One way to do it is easier to reason about |
+| "The client posts the session code, the server stores it" | The **browser** makes the secret and the server keeps only `SHA-256(S)` | The plan's own key table says the server holds only the hash. The code is a handle, not a credential |
+| The session code is the only thing needed to join | Joining also needs the secret's hash, or `BAD_PROOF` | A 6-character code has 32^6 possibilities and is spoken out loud. It cannot be the credential |
+| `infra/` files listed in the filesystem design | Written in three setup tasks at the top, not one lump | Caddy, coturn and the VPS are three different machines-worth of work, and only one of them is code |
+| Phase 2 is two weeks of tasks | Seventeen briefs | The old list had 13 items, several of them a whole afternoon. A brief is small enough to finish and test in one sitting |
+| "Add the security headers in Phase 3" | Caddy sets them in Phase 2 | The headers are one line of config on the box that already exists. Doing them in Phase 3 means going back to the server later |
 
 **Risks and traps**
 
