@@ -102,8 +102,13 @@ test('both sides show the other side in the peer list', async ({ browser }) => {
     timeout: 30_000,
   });
 
+  // When the other side goes away, the list empties again.
+  await receiver.close();
+  await expect(sender.getByTestId('peer-list')).toHaveAttribute('data-count', '0', {
+    timeout: 30_000,
+  });
+
   await senderContext.close();
-  await receiverContext.close();
 });
 
 test('the file on disk is never touched before the receiver saves it', async ({ browser }) => {

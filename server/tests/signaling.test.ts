@@ -191,7 +191,7 @@ describe('signaling', () => {
     }
   });
 
-  it('lists the other peers in the room, not the socket itself', async () => {
+  it('sends everyone in the room when asked', async () => {
     const server = await startServer();
     const port = (server.httpServer.address() as { port: number }).port;
     const creator = connect(`http://127.0.0.1:${port}`);
@@ -211,11 +211,38 @@ describe('signaling', () => {
       joiner.emit('peer:list');
       const peers = await list;
 
-      // The joiner sees the creator. It does not see itself.
-      expect(peers.peers).toEqual([creator.id]);
+      // The same list for everybody. Each side takes itself out.
+      expect([...peers.peers].sort()).toEqual([creator.id, joiner.id].sort());
     } finally {
       creator.close();
       joiner.close();
+      await server.close();
+    }
+  });
+
+  it('tells the room the peer list when somebody joins and when they leave', async () => {
+    const server = await startServer();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const creator = connect(`http://127.0.0.1:${port}`);
+    const joiner = connect(`http://127.0.0.1:${port}`);
+
+    try {
+      const created = await request<CreateResult>(creator, 'session:create');
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+
+      const listOnJoin = waitFor<{ peers: string[] }>(creator, 'peer:list');
+      const joined = await request<JoinResult>(joiner, 'session:join', { code: created.code });
+      expect(joined.ok).toBe(true);
+      expect([...(await listOnJoin).peers].sort()).toEqual([creator.id, joiner.id].sort());
+
+      const listOnLeave = waitFor<{ peers: string[] }>(creator, 'peer:list');
+      joiner.close();
+      // The joiner is out. The creator is still in the room, so the list
+      // holds only the creator — and the creator's own tab takes itself out.
+      expect((await listOnLeave).peers).toEqual([creator.id]);
+    } finally {
+      creator.close();
       await server.close();
     }
   });

@@ -90,10 +90,14 @@ export class TransferClient {
       this.signal.onPeerJoined((peerId) => void this.onPeerJoined(peerId));
       this.signal.onPeerLeft((peerId) => {
         this.log('warn', `the other side left (${peerId})`);
-        this.removePeer(peerId);
         this.abortReceive(new Error('the other side left before the file arrived'));
       });
-      this.signal.onPeerList((peers) => this.update({ peers }));
+      this.signal.onPeerList((peers) => {
+        // The server sends everyone in the room. This tab is not one of the
+        // *other* peers, so it comes out.
+        const mine = this.signal.id;
+        this.update({ peers: mine ? peers.filter((peer) => peer !== mine) : peers });
+      });
       this.signal.onSignal((from, payload) => void this.onSignal(from, payload));
       this.update({ phase: 'idle' });
       this.log('info', 'connected to the signaling server');
@@ -112,7 +116,6 @@ export class TransferClient {
     }
     this.update({ code: result.code, isCreator: true, phase: 'waiting' });
     this.log('ok', `session ${result.code} created — waiting for the other side`);
-    this.signal.requestPeerList();
   }
 
   /** Join a session with the code the other side is showing. */
@@ -124,9 +127,6 @@ export class TransferClient {
     }
     this.update({ code: result.code ?? code, isCreator: false, phase: 'linking' });
     this.log('ok', `joined session ${result.code ?? code}`);
-    // The joiner never hears `peer:joined` for the side that was already
-    // waiting, so ask the server who is in the room.
-    this.signal.requestPeerList();
   }
 
   /** Send a file. Only the creator sends in Phase 1. */
@@ -175,7 +175,6 @@ export class TransferClient {
 
   private async onPeerJoined(peerId: string): Promise<void> {
     this.update({ phase: 'linking' });
-    this.addPeer(peerId);
     this.log('info', `the other side joined (${peerId}) — making the connection`);
 
     try {
@@ -292,16 +291,6 @@ export class TransferClient {
   private abortReceive(reason: Error): void {
     this.receiveController?.abort(reason);
     this.receiveController = null;
-  }
-
-  private addPeer(peerId: string): void {
-    if (this.snapshot.peers.includes(peerId)) return;
-    this.update({ peers: [...this.snapshot.peers, peerId] });
-  }
-
-  private removePeer(peerId: string): void {
-    if (!this.snapshot.peers.includes(peerId)) return;
-    this.update({ peers: this.snapshot.peers.filter((peer) => peer !== peerId) });
   }
 
   private async reportCandidatePair(): Promise<void> {

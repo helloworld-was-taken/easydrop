@@ -51,6 +51,7 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
       joinedCode = null;
       rooms.leave(code, asRoomSocket);
       rooms.broadcast(code, 'peer:left', { peerId: socket.id });
+      rooms.broadcast(code, 'peer:list', { peers: rooms.peers(code) });
     };
 
     socket.on('session:create', (_payload: unknown, ack?: Ack<CreateResult>) => {
@@ -74,6 +75,7 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
       rooms.join(session.code, asRoomSocket);
       ack?.({ ok: true, code: session.code, expiresAt: session.expiresAt });
       rooms.broadcast(session.code, 'peer:joined', { peerId: socket.id }, socket.id);
+      rooms.broadcast(session.code, 'peer:list', { peers: rooms.peers(session.code) });
     });
 
     socket.on('signal', (message: SignalMessage) => {
@@ -87,11 +89,9 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
     });
 
     socket.on('peer:list', () => {
-      // A peer list is the *other* peers. You are not your own peer.
-      const peers = joinedCode
-        ? rooms.peers(joinedCode).filter((peerId) => peerId !== socket.id)
-        : [];
-      socket.emit('peer:list', { peers });
+      // Everyone in the room, including the one asking. Each side takes
+      // itself out; the list is the same for everybody.
+      socket.emit('peer:list', { peers: joinedCode ? rooms.peers(joinedCode) : [] });
     });
 
     socket.on('disconnect', () => {

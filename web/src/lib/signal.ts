@@ -59,9 +59,9 @@ export class SignalClient {
     this.socket?.on('peer:list', (message: { peers: string[] }) => handler(message.peers));
   }
 
-  /** Ask the server who else is in the room. */
-  requestPeerList(): void {
-    this.socket?.emit('peer:list');
+  /** This tab's own socket id. The peer list holds it, so it has to go. */
+  get id(): string | undefined {
+    return this.socket?.id;
   }
 
   onSignal(handler: (from: string, payload: SignalPayload) => void): void {
