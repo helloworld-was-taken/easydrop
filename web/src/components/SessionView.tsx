@@ -34,6 +34,14 @@ export function SessionView({ snapshot }: SessionViewProps) {
             {PHASE_TEXT[snapshot.phase]}
           </p>
         </div>
+        <div className="session-peers">
+          <p className="label">peers ({snapshot.peers.length})</p>
+          <p className="peers" data-testid="peer-list" data-count={snapshot.peers.length}>
+            {snapshot.peers.length === 0
+              ? 'nobody else here yet'
+              : snapshot.peers.map((peerId) => peerId.slice(0, 8)).join(', ')}
+          </p>
+        </div>
       </div>
 
       {snapshot.progress ? <ProgressBar percent={snapshot.progress.percent} /> : null}

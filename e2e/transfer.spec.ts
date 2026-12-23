@@ -73,6 +73,39 @@ test('a file travels from one browser to the other, intact', async ({ browser })
   await receiverContext.close();
 });
 
+test('both sides show the other side in the peer list', async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+
+  await sender.goto('/');
+  await receiver.goto('/');
+
+  await sender.getByTestId('file-input').setInputFiles({
+    name: 'note.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello easydrop'),
+  });
+  await sender.getByTestId('create-session').click();
+  const code = (await sender.getByTestId('session-code').textContent())?.trim() ?? '';
+
+  // Before the other side joins, nobody is in the room.
+  await expect(sender.getByTestId('peer-list')).toHaveAttribute('data-count', '0');
+
+  await joinAsReceiver(receiver, code);
+
+  await expect(sender.getByTestId('peer-list')).toHaveAttribute('data-count', '1', {
+    timeout: 30_000,
+  });
+  await expect(receiver.getByTestId('peer-list')).toHaveAttribute('data-count', '1', {
+    timeout: 30_000,
+  });
+
+  await senderContext.close();
+  await receiverContext.close();
+});
+
 test('the file on disk is never touched before the receiver saves it', async ({ browser }) => {
   const senderContext = await browser.newContext();
   const receiverContext = await browser.newContext();

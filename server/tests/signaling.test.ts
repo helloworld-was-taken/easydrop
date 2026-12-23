@@ -191,6 +191,35 @@ describe('signaling', () => {
     }
   });
 
+  it('lists the other peers in the room, not the socket itself', async () => {
+    const server = await startServer();
+    const port = (server.httpServer.address() as { port: number }).port;
+    const creator = connect(`http://127.0.0.1:${port}`);
+    const joiner = connect(`http://127.0.0.1:${port}`);
+
+    try {
+      const created = await request<CreateResult>(creator, 'session:create');
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+
+      const peerJoined = waitFor<{ peerId: string }>(creator, 'peer:joined');
+      const joined = await request<JoinResult>(joiner, 'session:join', { code: created.code });
+      expect(joined.ok).toBe(true);
+      await peerJoined;
+
+      const list = waitFor<{ peers: string[] }>(joiner, 'peer:list');
+      joiner.emit('peer:list');
+      const peers = await list;
+
+      // The joiner sees the creator. It does not see itself.
+      expect(peers.peers).toEqual([creator.id]);
+    } finally {
+      creator.close();
+      joiner.close();
+      await server.close();
+    }
+  });
+
   it('tells the room when a peer leaves', async () => {
     const server = await startServer();
     const port = (server.httpServer.address() as { port: number }).port;

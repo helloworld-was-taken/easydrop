@@ -87,7 +87,11 @@ export function attachSignaling(io: SocketIoServer, rooms: RoomRegistry, session
     });
 
     socket.on('peer:list', () => {
-      socket.emit('peer:list', { peers: joinedCode ? rooms.peers(joinedCode) : [] });
+      // A peer list is the *other* peers. You are not your own peer.
+      const peers = joinedCode
+        ? rooms.peers(joinedCode).filter((peerId) => peerId !== socket.id)
+        : [];
+      socket.emit('peer:list', { peers });
     });
 
     socket.on('disconnect', () => {

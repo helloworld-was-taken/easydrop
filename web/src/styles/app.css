@@ -211,6 +211,18 @@ button.primary {
   flex-wrap: wrap;
 }
 
+.session-peers {
+  min-width: 0;
+}
+
+.peers {
+  margin: 2px 0 0;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .label {
   margin: 0;
   font-size: 0.72rem;

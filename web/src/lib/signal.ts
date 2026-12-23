@@ -54,6 +54,16 @@ export class SignalClient {
     this.socket?.on('peer:left', (message: { peerId: string }) => handler(message.peerId));
   }
 
+  /** The peers currently in the room, not including this tab. */
+  onPeerList(handler: (peers: string[]) => void): void {
+    this.socket?.on('peer:list', (message: { peers: string[] }) => handler(message.peers));
+  }
+
+  /** Ask the server who else is in the room. */
+  requestPeerList(): void {
+    this.socket?.emit('peer:list');
+  }
+
   onSignal(handler: (from: string, payload: SignalPayload) => void): void {
     this.socket?.on('signal', (message: { from: string; payload: SignalPayload }) =>
       handler(message.from, message.payload),
